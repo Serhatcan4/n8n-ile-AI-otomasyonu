@@ -1,0 +1,320 @@
+{
+  "name": "My workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        0
+      ],
+      "id": "c539b1aa-ad37-4458-bf0f-63e84903f453",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "url": "https://api.binance.com/api/v3/ticker/24hr?symbol=BTCUSDT",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        208,
+        0
+      ],
+      "id": "3bbfab26-b9af-460b-80ba-14155be36fdd",
+      "name": "HTTP Request"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 1. n8n'in kalıcı hafızasını çağır\nconst staticData = $getWorkflowStaticData('global');\nstaticData.history = staticData.history || []; \n\n// 2. Verileri yakala\nconst lastPrice = parseFloat($input.item.json.lastPrice);\nconst volume = parseFloat($input.item.json.volume);\nconst symbol = $input.item.json.symbol;\n\nlet status = \"\";\nlet info = \"\";\nlet mesaj = \"\";\nlet zScore = 0;\nlet isAnomaly = false;\nlet movingAverage = 0;\nlet isTrendConfirmed = false;\nlet dinamikEsik = 2.5; // Varsayılan eşik\nlet isBalinaGiris = false;\nlet hacimArtisYuzde = 0;\nlet riskSkoru = 0;\nlet riskSeviyesi = \"YOK\";\n\n// 3. Hafıza Kontrolü ve Ekleme\nif (staticData.history.length < 10) {\n    staticData.history.push({ price: lastPrice, vol: volume });\n    status = \"OGRENME_MODU\";\n    info = `Veri toplanıyor: ${staticData.history.length}/10`;\n    mesaj = `⏳ Bot şu an öğreniyor kanka... (${staticData.history.length}/10)`;\n} else {\n    // 4. İstatistiksel Hesaplamalar (Fiyat)\n    const prices = staticData.history.map(h => h.price);\n    const mean = prices.reduce((a, b) => a + b) / prices.length;\n    const stdDev = Math.sqrt(prices.map(x => Math.pow(x - mean, 2)).reduce((a, b) => a + b) / prices.length);\n\n    // 5. Z-Score Hesaplama\n    zScore = stdDev === 0 ? 0 : (lastPrice - mean) / stdDev;\n    \n    // 6. HACİM ANALİZİ (Balina Sensörü)\n    const volumes = staticData.history.map(h => h.vol);\n    const ortalamaHacim = volumes.reduce((a, b) => a + b) / volumes.length;\n    hacimArtisYuzde = ((volume - ortalamaHacim) / ortalamaHacim) * 100;\n    \n    // Eğer hacim, ortalamanın %100 üzerindeyse Balina Girişi kabul edilir\n    if (hacimArtisYuzde > 100) {\n        isBalinaGiris = true;\n    }\n\n    // 7. Dinamik Eşikleme (Adaptive Thresholding)\n    const volatiliteIndeksi = mean === 0 ? 0 : (stdDev / mean) * 100;\n    \n    if (volatiliteIndeksi > 0.5) { \n        dinamikEsik = 3.2; // Piyasa oynaksa eşiği yükselt (Gürültüyü engelle)\n    } else if (volatiliteIndeksi < 0.1) {\n        dinamikEsik = 2.0; // Piyasa durgunsa eşiği düşür (Hassasiyeti artır)\n    }\n\n    // 8. Hareketli Ortalama ve Trend Teyidi\n    movingAverage = mean; \n    const sapmaYuzde = ((Math.abs(lastPrice - movingAverage) / movingAverage) * 100).toFixed(2);\n    isTrendConfirmed = Math.abs(lastPrice - movingAverage) > (movingAverage * 0.003);\n\n    // 9. RİSK SKORU HESAPLAYICI (Severity Score)\n    // Z-Skoru (40), Hacim (40) ve Sapma (20) üzerinden 100 puanlık sistem\n    const zPuan = Math.min((Math.abs(zScore) / 5) * 40, 40); \n    const hacimPuan = Math.min((Math.max(0, hacimArtisYuzde) / 200) * 40, 40);\n    const sapmaPuan = Math.min((parseFloat(sapmaYuzde) / 1.0) * 20, 20);\n    riskSkoru = Math.round(zPuan + hacimPuan + sapmaPuan);\n\n    // Risk Seviyesi Belirleme\n    let riskEmoji = \"⚪\";\n    if (riskSkoru >= 75) { riskSeviyesi = \"KRİTİK\"; riskEmoji = \"🚨\"; }\n    else if (riskSkoru >= 50) { riskSeviyesi = \"YÜKSEK\"; riskEmoji = \"🟠\"; }\n    else if (riskSkoru >= 25) { riskSeviyesi = \"ORTA\"; riskEmoji = \"🟡\"; }\n    else { riskSeviyesi = \"DÜŞÜK\"; riskEmoji = \"🟢\"; }\n\n    // 10. DURUM VE MESAJ BELİRLEME\n    if (Math.abs(zScore) > dinamikEsik && isTrendConfirmed) {\n        status = \"GERCEK_ANOMALI\";\n        let balinaEmoji = isBalinaGiris ? \" 🐳 **BALİNA GİRİŞİ!**\" : \"\";\n        let hacimNotu = `\\nHacim Artışı: %${hacimArtisYuzde.toFixed(1)}`;\n        \n        mesaj = `${riskEmoji} **${riskSeviyesi} SEVİYE ANOMALİ (Skor: ${riskSkoru}/100)**${balinaEmoji}\\n`;\n        if (lastPrice > movingAverage) {\n            mesaj += `🚀 Fiyat %${sapmaYuzde} yükseldi. Sert yükseliş trendi!`;\n        } else {\n            mesaj += `🆘 Fiyat %${sapmaYuzde} düştü. Sert düşüş uyarısı!`;\n        }\n        mesaj += `${hacimNotu}\\n(Eşik: ${dinamikEsik})`;\n        \n    } else if (Math.abs(zScore) > dinamikEsik && !isTrendConfirmed) {\n        status = \"GURULTU_ANOMALISI\";\n        mesaj = `⚠️ **Gürültü Var!**\\nZ-Skoru (${zScore.toFixed(2)}) yüksek ama trend henüz onaylamadı. Risk Skoru: ${riskSkoru}`;\n    } else {\n        status = \"NORMAL\";\n        mesaj = `✅ Piyasa sakin, her şey yolunda.`;\n    }\n\n    info = `Z: ${zScore.toFixed(2)} | Risk: ${riskSkoru} | Esik: ${dinamikEsik}`;\n\n    // Hafıza Yönetimi (FIFO)\n    staticData.history.push({ price: lastPrice, vol: volume });\n    if (staticData.history.length > 20) staticData.history.shift();\n}\n\n// 11. Çıktı Oluştur\nreturn {\n    symbol,\n    lastPrice,\n    zScore: zScore.toFixed(2),\n    hacimArtisYuzde: hacimArtisYuzde.toFixed(1),\n    isBalinaGiris,\n    riskSkoru,\n    riskSeviyesi,\n    dinamikEsik: dinamikEsik.toFixed(2),\n    movingAverage: movingAverage.toFixed(2),\n    status, \n    mesaj,\n    info,\n    isAnomaly: (status === \"GERCEK_ANOMALI\"),\n    timestamp: new Date().toISOString()\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        416,
+        0
+      ],
+      "id": "192c49aa-f1f7-43c7-abf3-6de4181fc4a3",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "d4f3df58-c8b1-4980-a1fc-be2c332c500e",
+              "leftValue": "={{ $json.isAnomaly }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        864,
+        -32
+      ],
+      "id": "d163b7fc-b79b-4957-976e-05c8f7e79c48",
+      "name": "If"
+    },
+    {
+      "parameters": {
+        "chatId": " 7626364840",
+        "text": "={{ $json.mesaj }}\n\n📊 Teknik Detaylar:\n💰 Fiyat: {{ $json.lastPrice }} USD\n📈 Z-Skoru: {{ $json.zScore }}\n📉 Ortallama (MA): {{ $json.movingAverage }}\n⏰ Zaman: {{ $json.timestamp }}",
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1200,
+        -48
+      ],
+      "id": "5cf90a1d-7bcc-40c8-839b-8c2b9983d47b",
+      "name": "Send a text message",
+      "webhookId": "6e742cf9-6dc5-408b-b7a1-a96fd2994a7a",
+      "credentials": {
+        "telegramApi": {
+          "id": "UqWNNOmBHAqE8bOA",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1Fo1G-xG5DV0K7tHgeyembJIZKjA4Rg31Hzsp-mijU_E",
+          "mode": "list",
+          "cachedResultName": "Binance_Takip",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1Fo1G-xG5DV0K7tHgeyembJIZKjA4Rg31Hzsp-mijU_E/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Sayfa1",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1Fo1G-xG5DV0K7tHgeyembJIZKjA4Rg31Hzsp-mijU_E/edit#gid=0"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "TARİH": "={{ $json.timestamp }}",
+            "FİYAT": "={{ $json.lastPrice }}",
+            "DURUM": "={{ $json.status }}",
+            "Z-SKORU": "={{ $json.zScore }}",
+            "hacimArtisYuzde": "={{ $json.hacimArtisYuzde }}",
+            "dinamikEsik": "={{ $json.dinamikEsik }}",
+            "isBalinaGiris": "={{ $json.isBalinaGiris }}",
+            "RİSK SKORU": "={{ $json.riskSkoru }}",
+            "RİSK SEVİYESİ": "={{ $json.riskSeviyesi }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "TARİH",
+              "displayName": "TARİH",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "FİYAT",
+              "displayName": "FİYAT",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Z-SKORU",
+              "displayName": "Z-SKORU",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "DURUM",
+              "displayName": "DURUM",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "hacimArtisYuzde",
+              "displayName": "hacimArtisYuzde",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "dinamikEsik",
+              "displayName": "dinamikEsik",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "isBalinaGiris",
+              "displayName": "isBalinaGiris",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "RİSK SKORU",
+              "displayName": "RİSK SKORU",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "RİSK SEVİYESİ",
+              "displayName": "RİSK SEVİYESİ",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        672,
+        -272
+      ],
+      "id": "42a89d81-adcb-4f8a-b06f-ee03e894c965",
+      "name": "Append row in sheet",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "J0N7xExTdnCNbbOQ",
+          "name": "Google Sheets account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "Append row in sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "Send a text message",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Append row in sheet": {
+      "main": [
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "8154799e-5588-4a32-abad-628ff1c47179",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "76013d10ef0c5001b5c47e93c942efdb2377f7fc5807b4334b27de1f05182568"
+  },
+  "id": "ye85JEOM2fH4gckW",
+  "tags": []
+}
